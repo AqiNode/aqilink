@@ -35,7 +35,10 @@ func (s *Server) Serve(ctx context.Context) error {
 		return err
 	}
 	s.listener = ln
-	_ = os.Chmod(s.socket, 0600)
+	if err := os.Chmod(s.socket, 0600); err != nil {
+		_ = ln.Close()
+		return fmt.Errorf("chmod socket: %w", err)
+	}
 	log.Printf("aqilink daemon listening on %s", s.socket)
 
 	go func() {
@@ -99,7 +102,9 @@ func (s *Server) handle(ctx context.Context, req proto.Request, conn net.Conn) (
 	case "register":
 		var sr SessionRecord
 		b, _ := json.Marshal(req.Payload)
-		_ = json.Unmarshal(b, &sr)
+		if err := json.Unmarshal(b, &sr); err != nil {
+			return proto.Response{OK: false, Error: "invalid register payload"}, nil
+		}
 		got, err := s.broker.Register(ctx, sr)
 		if err != nil {
 			return proto.Response{OK: false, Error: err.Error()}, nil
@@ -130,7 +135,12 @@ func (s *Server) handle(ctx context.Context, req proto.Request, conn net.Conn) (
 	case "send":
 		var m proto.Message
 		b, _ := json.Marshal(req.Payload)
-		_ = json.Unmarshal(b, &m)
+		if err := json.Unmarshal(b, &m); err != nil {
+			return proto.Response{OK: false, Error: "invalid send payload"}, nil
+		}
+		if m.To == "" {
+			return proto.Response{OK: false, Error: "send payload requires to"}, nil
+		}
 		got, err := s.broker.Send(ctx, m)
 		if err != nil {
 			return proto.Response{OK: false, Error: err.Error()}, nil

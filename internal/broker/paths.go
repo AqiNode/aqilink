@@ -33,9 +33,17 @@ func DBPath() string {
 }
 
 func EnsureRuntimeDir() error {
-	return os.MkdirAll(RuntimeDir(), 0700)
+	d := RuntimeDir()
+	if err := os.MkdirAll(d, 0700); err != nil {
+		return err
+	}
+	return os.Chmod(d, 0700)
 }
 
 func EnsureStateDir() error {
-	return os.MkdirAll(StateDir(), 0700)
+	d := StateDir()
+	if err := os.MkdirAll(d, 0700); err != nil {
+		return err
+	}
+	return os.Chmod(d, 0700)
 }

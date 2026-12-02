@@ -3,7 +3,7 @@
 Connect your running coding-agent sessions (Claude Code, opencode, Codex, Gemini CLI, Aider)
 so they can message each other while working on tasks you assign.
 
-Status: early scaffold. `aqilink ls` works (process scan). Everything else is a stub.
+Status: early scaffold. Implemented: `aqilink ls` (process scan + daemon merge), `aqilink daemon` (broker MVP), `aqilink send`. Remaining: init/uninstall/wrap/hooks/tui/orchestration.
 
 ## Flow
 1. `aqilink init` (one-time: shell shims + hooks)

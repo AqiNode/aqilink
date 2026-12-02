@@ -2,6 +2,7 @@ package broker
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -141,4 +142,66 @@ func TestMessagesPersisted(t *testing.T) {
 		t.Fatalf("expected 1 persisted message, got %d", count)
 	}
 	_ = msgs
+}
+
+func TestBroadcastFansOutAndMarksOriginalHandled(t *testing.T) {
+	d := &fakeDeliverer{ready: map[string]bool{"a": true, "b": true}}
+	b := newTestBroker(t, d)
+	ctx := context.Background()
+	_, _ = b.Register(ctx, SessionRecord{ID: "src", Agent: "claude"})
+	_, _ = b.Register(ctx, SessionRecord{ID: "a", Agent: "codex", Connectable: true})
+	_, _ = b.Register(ctx, SessionRecord{ID: "b", Agent: "gemini", Connectable: true})
+
+	_, err := b.Send(ctx, proto.Message{From: "src", To: "*", Kind: proto.KindTask, Body: "hi all", TS: time.Now().UTC()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.count() != 2 {
+		t.Fatalf("expected 2 deliveries, got %d", d.count())
+	}
+	var queuedStar int
+	row := b.store.db.QueryRow(`SELECT COUNT(*) FROM messages WHERE to_id='*' AND status='queued'`)
+	if err := row.Scan(&queuedStar); err != nil {
+		t.Fatal(err)
+	}
+	if queuedStar != 0 {
+		t.Fatalf("expected no queued broadcast originals, got %d", queuedStar)
+	}
+}
+
+func TestServerRejectsInvalidSendPayload(t *testing.T) {
+	dir := t.TempDir()
+	store, err := OpenStore(filepath.Join(dir, "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := New(store, nil, DefaultLimits())
+	defer b.Close()
+	sock := filepath.Join(dir, "test.sock")
+	srv := NewServer(b, sock)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.Serve(ctx) }()
+	for i := 0; i < 50; i++ {
+		if _, err := os.Stat(sock); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	c, err := Dial(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := c.Do("send", map[string]any{"body": "missing to"})
+	_ = c.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.OK || resp.Error != "send payload requires to" {
+		t.Fatalf("unexpected response: %+v", resp)
+	}
+	cancel()
+	_ = srv.Close()
+	<-errCh
 }

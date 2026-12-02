@@ -229,6 +229,7 @@ func (b *Broker) route(ctx context.Context, m proto.Message) error {
 			}
 			b.deliverOrQueue(ctx, cp)
 		}
+		_ = b.store.UpdateMessageStatus(ctx, m.ID, "delivered")
 		return nil
 	}
 	if m.To == "user" {
