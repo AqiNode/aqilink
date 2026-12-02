@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"syscall"
 	"text/tabwriter"
@@ -12,6 +14,7 @@ import (
 	"github.com/ollytechie/aqilink/internal/broker"
 	"github.com/ollytechie/aqilink/internal/proto"
 	"github.com/ollytechie/aqilink/internal/registry"
+	"github.com/ollytechie/aqilink/internal/wrap"
 	"github.com/spf13/cobra"
 )
 
@@ -65,6 +68,33 @@ func sendCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+func wrapCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "wrap -- <cmd> [args...]",
+		Short: "Run an agent inside the aqilink pty wrapper",
+		Args:  cobra.MinimumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			agent, _ := cmd.Flags().GetString("agent")
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			err := wrap.Run(ctx, wrap.Options{Agent: agent, Cmd: args[0], Args: args[1:]})
+			if err == nil {
+				return nil
+			}
+			var ee *exec.ExitError
+			if errors.As(err, &ee) {
+				if code := ee.ExitCode(); code >= 0 {
+					os.Exit(code)
+				}
+				os.Exit(1)
+			}
+			return err
+		},
+	}
+	cmd.Flags().String("agent", "", "Agent type override (claude|opencode|codex|gemini|aider)")
+	return cmd
 }
 
 func lsCmd() *cobra.Command {
@@ -154,7 +184,7 @@ func main() {
 		stub("init", "Install shell shims and agent hooks (one-time)"),
 		stub("uninstall", "Remove shims and hooks"),
 		daemonCmd(),
-		stub("wrap", "Run an agent inside the aqilink pty wrapper"),
+		wrapCmd(),
 		stub("hook", "Agent hook entrypoint (internal)"),
 		sendCmd(),
 		lsCmd(),

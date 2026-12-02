@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 	in_tmux INTEGER NOT NULL DEFAULT 0,
 	connectable INTEGER NOT NULL DEFAULT 0,
 	state TEXT NOT NULL DEFAULT 'unknown',
+	control_socket TEXT NOT NULL DEFAULT '',
 	started_at TEXT NOT NULL,
 	last_seen TEXT NOT NULL
 );
@@ -86,18 +87,23 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS idx_messages_to_status ON messages(to_id, status);
 CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread);
 `)
-	return err
+	if err != nil {
+		return err
+	}
+	// migration for existing DBs
+	_, _ = s.db.Exec(`ALTER TABLE sessions ADD COLUMN control_socket TEXT NOT NULL DEFAULT ''`)
+	return nil
 }
 
 func (s *Store) UpsertSession(ctx context.Context, sess SessionRecord) error {
 	_, err := s.db.ExecContext(ctx, `
-INSERT INTO sessions(id, agent, pid, cwd, tty, wrapped, in_tmux, connectable, state, started_at, last_seen)
-VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO sessions(id, agent, pid, cwd, tty, wrapped, in_tmux, connectable, state, control_socket, started_at, last_seen)
+VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
 	agent=excluded.agent, pid=excluded.pid, cwd=excluded.cwd, tty=excluded.tty,
 	wrapped=excluded.wrapped, in_tmux=excluded.in_tmux, connectable=excluded.connectable,
-	state=excluded.state, last_seen=excluded.last_seen
-`, sess.ID, sess.Agent, sess.PID, sess.Cwd, sess.Tty, b2i(sess.Wrapped), b2i(sess.InTmux), b2i(sess.Connectable), sess.State, sess.StartedAt.Format(time.RFC3339Nano), sess.LastSeen.Format(time.RFC3339Nano))
+	state=excluded.state, control_socket=excluded.control_socket, last_seen=excluded.last_seen
+`, sess.ID, sess.Agent, sess.PID, sess.Cwd, sess.Tty, b2i(sess.Wrapped), b2i(sess.InTmux), b2i(sess.Connectable), sess.State, sess.ControlSocket, sess.StartedAt.Format(time.RFC3339Nano), sess.LastSeen.Format(time.RFC3339Nano))
 	return err
 }
 
@@ -112,7 +118,7 @@ func (s *Store) DeleteSession(ctx context.Context, id string) error {
 }
 
 func (s *Store) ListSessions(ctx context.Context) ([]SessionRecord, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, agent, pid, cwd, tty, wrapped, in_tmux, connectable, state, started_at, last_seen FROM sessions ORDER BY id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, agent, pid, cwd, tty, wrapped, in_tmux, connectable, state, control_socket, started_at, last_seen FROM sessions ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -122,7 +128,7 @@ func (s *Store) ListSessions(ctx context.Context) ([]SessionRecord, error) {
 		var r SessionRecord
 		var wrapped, inTmux, connectable int
 		var startedAt, lastSeen string
-		if err := rows.Scan(&r.ID, &r.Agent, &r.PID, &r.Cwd, &r.Tty, &wrapped, &inTmux, &connectable, &r.State, &startedAt, &lastSeen); err != nil {
+		if err := rows.Scan(&r.ID, &r.Agent, &r.PID, &r.Cwd, &r.Tty, &wrapped, &inTmux, &connectable, &r.State, &r.ControlSocket, &startedAt, &lastSeen); err != nil {
 			return nil, err
 		}
 		r.Wrapped, r.InTmux, r.Connectable = wrapped == 1, inTmux == 1, connectable == 1
@@ -192,17 +198,18 @@ func b2i(b bool) int {
 }
 
 type SessionRecord struct {
-	ID          string
-	Agent       string
-	PID         int
-	Cwd         string
-	Tty         string
-	Wrapped     bool
-	InTmux      bool
-	Connectable bool
-	State       string
-	StartedAt   time.Time
-	LastSeen    time.Time
+	ID            string    `json:"id"`
+	Agent         string    `json:"agent"`
+	PID           int       `json:"pid"`
+	Cwd           string    `json:"cwd"`
+	Tty           string    `json:"tty"`
+	Wrapped       bool      `json:"wrapped"`
+	InTmux        bool      `json:"in_tmux"`
+	Connectable   bool      `json:"connectable"`
+	State         string    `json:"state"`
+	ControlSocket string    `json:"control_socket"`
+	StartedAt     time.Time `json:"started_at"`
+	LastSeen      time.Time `json:"last_seen"`
 }
 
 func (r SessionRecord) Validate() error {

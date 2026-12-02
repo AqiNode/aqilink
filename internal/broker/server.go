@@ -191,6 +191,9 @@ func RunDaemon(ctx context.Context) error {
 		return err
 	}
 	b := New(store, nil, DefaultLimits())
+	b.SetDeliverer(NewSocketDeliverer(func(id string) (SessionRecord, bool) {
+		return b.GetSession(context.Background(), id)
+	}))
 	defer b.Close()
 
 	// reap dead sessions periodically

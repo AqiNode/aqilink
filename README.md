@@ -3,7 +3,7 @@
 Connect your running coding-agent sessions (Claude Code, opencode, Codex, Gemini CLI, Aider)
 so they can message each other while working on tasks you assign.
 
-Status: early scaffold. Implemented: `aqilink ls` (process scan + daemon merge), `aqilink daemon` (broker MVP), `aqilink send`. Remaining: `init`/`uninstall`/`wrap`/`hook`/TUI/orchestration.
+Status: early scaffold. Implemented: `aqilink ls` (process scan + daemon merge), `aqilink daemon` (broker MVP), `aqilink send`, `aqilink wrap` (PTY wrapper MVP). Remaining: `init`/`uninstall`/`hook`/TUI/orchestration.
 
 ## Install
 
@@ -29,15 +29,26 @@ aqilink ls
 # start the local broker daemon (foreground)
 aqilink daemon
 
-# in another terminal, send a message to a session
+# start an agent inside aqilink so it can receive messages
+aqilink wrap -- claude
+aqilink wrap -- opencode
+aqilink wrap --agent codex -- codex --model ...
+
+# send a message to a connected session
 aqilink send <session-id> "<text>"
 ```
 
-### Typical dev flow (current MVP)
+### Connect agents (current MVP)
+
+To connect agents running in different terminals/projects (no tmux required), start them through `aqilink wrap`:
 
 1. Start the daemon: `aqilink daemon`
-2. In another terminal, inspect sessions: `aqilink ls`
-3. Send a manual message: `aqilink send claude-1 "please review internal/broker/server.go"`
+2. In terminal A: `aqilink wrap -- claude`
+3. In terminal B: `aqilink wrap -- codex`
+4. Check sessions: `aqilink ls`
+5. Send a message: `aqilink send codex-<pid> "please review internal/broker/server.go"`
+
+`aqilink wrap` registers the session with the daemon, heartbeats, and exposes a control socket for message injection. If the daemon is down, the wrapped agent still runs normally (fail open). Injected messages are held until the session looks idle.
 
 `aqilink send` requires the daemon socket. Default socket: `$XDG_RUNTIME_DIR/aqilink/aqilink.sock` (fallback `/tmp/aqilink-$UID/aqilink.sock`), override with `AQILINK_SOCKET`.
 

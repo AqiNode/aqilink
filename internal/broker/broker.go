@@ -51,12 +51,8 @@ type Broker struct {
 }
 
 func New(store *Store, d Deliverer, limits Limits) *Broker {
-	if d == nil {
-		d = noopDeliverer{}
-	}
-	return &Broker{
+	b := &Broker{
 		store:       store,
-		deliverer:   d,
 		limits:      limits,
 		sessions:    map[string]SessionRecord{},
 		subs:        map[int]chan Event{},
@@ -65,6 +61,20 @@ func New(store *Store, d Deliverer, limits Limits) *Broker {
 		groupMsgCnt: map[string]int{},
 		groupPaused: map[string]bool{},
 	}
+	if d == nil {
+		d = noopDeliverer{}
+	}
+	b.deliverer = d
+	return b
+}
+
+func (b *Broker) SetDeliverer(d Deliverer) {
+	if d == nil {
+		d = noopDeliverer{}
+	}
+	b.mu.Lock()
+	b.deliverer = d
+	b.mu.Unlock()
 }
 
 type noopDeliverer struct{}
@@ -159,6 +169,28 @@ func (b *Broker) List(ctx context.Context) ([]SessionRecord, error) {
 		return nil, err
 	}
 	return sessions, nil
+}
+
+func (b *Broker) GetSession(ctx context.Context, id string) (SessionRecord, bool) {
+	b.mu.Lock()
+	if s, ok := b.sessions[id]; ok {
+		b.mu.Unlock()
+		return s, true
+	}
+	b.mu.Unlock()
+	sessions, err := b.store.ListSessions(ctx)
+	if err != nil {
+		return SessionRecord{}, false
+	}
+	for _, s := range sessions {
+		if s.ID == id {
+			b.mu.Lock()
+			b.sessions[id] = s
+			b.mu.Unlock()
+			return s, true
+		}
+	}
+	return SessionRecord{}, false
 }
 
 func (b *Broker) Send(ctx context.Context, m proto.Message) (proto.Message, error) {
