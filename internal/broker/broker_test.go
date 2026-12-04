@@ -205,3 +205,87 @@ func TestServerRejectsInvalidSendPayload(t *testing.T) {
 	_ = srv.Close()
 	<-errCh
 }
+
+func TestHopLimitExceededEmitsPause(t *testing.T) {
+	d := &fakeDeliverer{ready: map[string]bool{"codex-1": true}}
+	store, err := OpenStore(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	b := New(store, d, Limits{MaxMessagesPerMinute: 60, MaxHopsPerThread: 2, MaxMessagesPerGroup: 500})
+	ctx := context.Background()
+	_, _ = b.Register(ctx, SessionRecord{ID: "claude-1", Agent: "claude"})
+	_, _ = b.Register(ctx, SessionRecord{ID: "codex-1", Agent: "codex", Connectable: true})
+
+	ch, cancel := b.Subscribe()
+	defer cancel()
+
+	thread := "thread-1"
+	if _, err := b.Send(ctx, proto.Message{From: "claude-1", To: "codex-1", Kind: proto.KindTask, Body: "1", Thread: thread, TS: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Send(ctx, proto.Message{From: "claude-1", To: "codex-1", Kind: proto.KindTask, Body: "2", Thread: thread, TS: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = b.Send(ctx, proto.Message{From: "claude-1", To: "codex-1", Kind: proto.KindTask, Body: "3", Thread: thread, TS: time.Now().UTC()})
+	if err == nil {
+		t.Fatal("expected hop limit error")
+	}
+
+	sawPause := false
+	deadline := time.After(500 * time.Millisecond)
+	for !sawPause {
+		select {
+		case ev := <-ch:
+			if ev.Type == "control.pause" || ev.Type == "limit.exceeded" {
+				sawPause = true
+			}
+		case <-deadline:
+			t.Fatal("expected pause/limit event")
+		}
+	}
+}
+
+func TestGroupMessageLimitPausesGroup(t *testing.T) {
+	d := &fakeDeliverer{ready: map[string]bool{"codex-1": true}}
+	store, err := OpenStore(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	b := New(store, d, Limits{MaxMessagesPerMinute: 60, MaxHopsPerThread: 50, MaxMessagesPerGroup: 2})
+	ctx := context.Background()
+	_, _ = b.Register(ctx, SessionRecord{ID: "claude-1", Agent: "claude"})
+	_, _ = b.Register(ctx, SessionRecord{ID: "codex-1", Agent: "codex", Connectable: true})
+
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := b.store.db.ExecContext(ctx, `INSERT INTO groups(id,name,mode,lead,task,paused,created_at) VALUES('g1','','','','',0,?)`, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.store.db.ExecContext(ctx, `INSERT INTO group_members(group_id,session_id) VALUES('g1','claude-1')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.store.db.ExecContext(ctx, `INSERT INTO threads(id,group_id,created_at) VALUES('t1','g1',?)`, now); err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 0; i < 2; i++ {
+		if _, err := b.Send(ctx, proto.Message{From: "claude-1", To: "codex-1", Kind: proto.KindTask, Body: "ok", Thread: "t1", TS: time.Now().UTC()}); err != nil {
+			t.Fatalf("send %d: %v", i, err)
+		}
+	}
+	if _, err := b.Send(ctx, proto.Message{From: "claude-1", To: "codex-1", Kind: proto.KindTask, Body: "over", Thread: "t1", TS: time.Now().UTC()}); err == nil {
+		t.Fatal("expected group limit error")
+	}
+	paused, err := b.store.GroupPaused(ctx, "g1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !paused {
+		t.Fatal("expected group paused")
+	}
+	if _, err := b.Send(ctx, proto.Message{From: "claude-1", To: "codex-1", Kind: proto.KindTask, Body: "after pause", Thread: "t1", TS: time.Now().UTC()}); err == nil {
+		t.Fatal("expected paused group error")
+	}
+}

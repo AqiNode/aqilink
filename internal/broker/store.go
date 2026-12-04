@@ -190,6 +190,58 @@ func scanMessages(rows *sql.Rows) ([]proto.Message, error) {
 	return out, rows.Err()
 }
 
+func (s *Store) GroupIDForThread(ctx context.Context, thread string) (string, error) {
+	var groupID string
+	err := s.db.QueryRowContext(ctx, `SELECT group_id FROM threads WHERE id=?`, thread).Scan(&groupID)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return groupID, err
+}
+
+func (s *Store) GroupIDsForSession(ctx context.Context, sessionID string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT group_id FROM group_members WHERE session_id=?`, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) MessageCountForGroup(ctx context.Context, groupID string) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE group_id=?`, groupID).Scan(&n)
+	return n, err
+}
+
+func (s *Store) MessageCountForThread(ctx context.Context, thread string) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE thread=?`, thread).Scan(&n)
+	return n, err
+}
+
+func (s *Store) SetGroupPaused(ctx context.Context, groupID string, paused bool) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE groups SET paused=? WHERE id=?`, b2i(paused), groupID)
+	return err
+}
+
+func (s *Store) GroupPaused(ctx context.Context, groupID string) (bool, error) {
+	var paused int
+	err := s.db.QueryRowContext(ctx, `SELECT paused FROM groups WHERE id=?`, groupID).Scan(&paused)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	return paused == 1, err
+}
+
 func b2i(b bool) int {
 	if b {
 		return 1

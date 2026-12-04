@@ -56,15 +56,14 @@ func Run(ctx context.Context, opts Options) error {
 		agent = filepath.Base(opts.Cmd)
 	}
 
+	id := fmt.Sprintf("%s-%d", agent, os.Getpid())
 	cmd := exec.CommandContext(ctx, opts.Cmd, opts.Args...)
-	cmd.Env = os.Environ()
+	cmd.Env = append(os.Environ(), "AQILINK_SESSION="+id, "AQILINK_AGENT="+agent)
 	ptmx, err := pty.Start(cmd)
 	if err != nil {
 		return fmt.Errorf("start pty: %w", err)
 	}
 	defer func() { _ = ptmx.Close() }()
-
-	id := fmt.Sprintf("%s-%d", agent, cmd.Process.Pid)
 	s := &session{
 		id:         id,
 		agent:      agent,

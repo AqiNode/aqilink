@@ -206,10 +206,14 @@ func (b *Broker) Send(ctx context.Context, m proto.Message) (proto.Message, erro
 	if m.Thread == "" {
 		m.Thread = newID()
 	}
-	if err := b.checkLimits(m); err != nil {
+	groupID := b.resolveGroupID(ctx, m)
+	if err := b.checkLimits(ctx, m, groupID); err != nil {
 		return m, err
 	}
-	if err := b.store.InsertMessage(ctx, m, "", "queued"); err != nil {
+	b.mu.Lock()
+	m.Hops = b.threadHops[m.Thread]
+	b.mu.Unlock()
+	if err := b.store.InsertMessage(ctx, m, groupID, "queued"); err != nil {
 		return m, err
 	}
 	b.emit(Event{Type: "message.queued", Message: &m})
@@ -219,9 +223,8 @@ func (b *Broker) Send(ctx context.Context, m proto.Message) (proto.Message, erro
 	return m, nil
 }
 
-func (b *Broker) checkLimits(m proto.Message) error {
+func (b *Broker) checkLimits(ctx context.Context, m proto.Message, groupID string) error {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	now := time.Now()
 	window := now.Add(-time.Minute)
 	times := b.msgCount[m.From]
@@ -233,14 +236,92 @@ func (b *Broker) checkLimits(m proto.Message) error {
 	}
 	if b.limits.MaxMessagesPerMinute > 0 && len(kept) >= b.limits.MaxMessagesPerMinute {
 		b.msgCount[m.From] = kept
+		b.mu.Unlock()
 		return fmt.Errorf("rate limit exceeded for %s", m.From)
 	}
 	b.msgCount[m.From] = append(kept, now)
+	paused := groupID != "" && b.groupPaused[groupID]
+	b.mu.Unlock()
 
-	if b.limits.MaxHopsPerThread > 0 && m.Hops > b.limits.MaxHopsPerThread {
+	if groupID != "" && !paused {
+		if p, err := b.store.GroupPaused(ctx, groupID); err == nil {
+			paused = p
+			if paused {
+				b.mu.Lock()
+				b.groupPaused[groupID] = true
+				b.mu.Unlock()
+			}
+		}
+	}
+	if paused {
+		return fmt.Errorf("group %s is paused", groupID)
+	}
+
+	threadHops := m.Hops
+	if n, err := b.store.MessageCountForThread(ctx, m.Thread); err == nil {
+		if n+1 > threadHops {
+			threadHops = n + 1
+		}
+	} else {
+		b.mu.Lock()
+		if b.threadHops[m.Thread]+1 > threadHops {
+			threadHops = b.threadHops[m.Thread] + 1
+		}
+		b.mu.Unlock()
+	}
+	if threadHops <= 0 {
+		threadHops = 1
+	}
+	b.mu.Lock()
+	b.threadHops[m.Thread] = threadHops
+	b.mu.Unlock()
+	if b.limits.MaxHopsPerThread > 0 && threadHops > b.limits.MaxHopsPerThread {
+		b.pauseGroup(ctx, groupID, "hop limit exceeded for thread "+m.Thread)
 		return fmt.Errorf("hop limit exceeded for thread %s", m.Thread)
 	}
+
+	if groupID != "" && b.limits.MaxMessagesPerGroup > 0 {
+		count, err := b.store.MessageCountForGroup(ctx, groupID)
+		if err != nil {
+			return err
+		}
+		if count+1 > b.limits.MaxMessagesPerGroup {
+			b.pauseGroup(ctx, groupID, "group message limit exceeded for "+groupID)
+			return fmt.Errorf("group message limit exceeded for %s", groupID)
+		}
+	}
 	return nil
+}
+
+func (b *Broker) resolveGroupID(ctx context.Context, m proto.Message) string {
+	if m.Thread != "" {
+		if gid, err := b.store.GroupIDForThread(ctx, m.Thread); err == nil && gid != "" {
+			return gid
+		}
+	}
+	if m.From != "" && m.From != "user" {
+		if gids, err := b.store.GroupIDsForSession(ctx, m.From); err == nil && len(gids) == 1 {
+			return gids[0]
+		}
+	}
+	return ""
+}
+
+func (b *Broker) pauseGroup(ctx context.Context, groupID, reason string) {
+	if groupID == "" {
+		b.emit(Event{Type: "limit.exceeded", Error: reason})
+		return
+	}
+	b.mu.Lock()
+	b.groupPaused[groupID] = true
+	b.mu.Unlock()
+	_ = b.store.SetGroupPaused(ctx, groupID, true)
+	b.emit(Event{Type: "control.pause", Error: reason, Message: &proto.Message{
+		Kind: proto.KindControl,
+		Body: proto.ControlPause,
+		To:   "user",
+		TS:   time.Now().UTC(),
+	}})
 }
 
 func (b *Broker) route(ctx context.Context, m proto.Message) error {
